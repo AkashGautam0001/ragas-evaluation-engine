@@ -1,0 +1,145 @@
+"""
+src/retrieval/ingestion.py
+────────────────────────────────────────────────────────────────
+Ingestion orchestrator: load → chunk → embed → store.
+
+Supports all three chunking strategies and any document format.
+
+Usage
+-----
+  from src.retrieval.ingestion import ingest_document
+
+  stats = ingest_document(
+      path="docs/ai_paper.pdf",
+      strategy="recursive",   # "fixed_size" | "recursive" | "semantic"
+  )
+  print(stats)
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from tqdm import tqdm
+
+from src.chunkers import FixedSizeChunker, RecursiveChunker, SemanticChunker, BaseChunker
+from src.embeddings.openai_embedder import OpenAIEmbedder
+from src.retrieval.document_loader import DocumentLoader
+from src.vectorstore.chroma_store import ChromaVectorStore
+from configs.settings import settings
+
+logger = logging.getLogger(__name__)
+
+ChunkStrategy = Literal["fixed_size", "recursive", "semantic"]
+
+
+@dataclass
+class IngestionStats:
+    source: str
+    strategy: str
+    num_chunks: int
+    tokens_embedded: int
+    elapsed_seconds: float
+    chunk_size_avg: float
+
+
+def _get_chunker(strategy: ChunkStrategy, **kwargs) -> BaseChunker:
+    if strategy == "fixed_size":
+        return FixedSizeChunker(**kwargs)
+    elif strategy == "recursive":
+        return RecursiveChunker(**kwargs)
+    elif strategy == "semantic":
+        return SemanticChunker(**kwargs)
+    else:
+        raise ValueError(f"Unknown strategy: {strategy!r}")
+
+
+def ingest_document(
+    path: str | Path,
+    strategy: ChunkStrategy = "recursive",
+    store: ChromaVectorStore | None = None,
+    embedder: OpenAIEmbedder | None = None,
+    chunk_kwargs: dict | None = None,
+) -> IngestionStats:
+    """
+    Full ingestion pipeline for a single document.
+
+    Parameters
+    ----------
+    path          : Path to the document (PDF, TXT, DOCX, MD)
+    strategy      : Chunking strategy to use
+    store         : ChromaVectorStore (created fresh if None)
+    embedder      : OpenAIEmbedder (created fresh if None)
+    chunk_kwargs  : Extra kwargs forwarded to the chunker constructor
+
+    Returns
+    -------
+    IngestionStats with timing, chunk count, token usage
+    """
+    path = Path(path)
+    store = store or ChromaVectorStore()
+    embedder = embedder or OpenAIEmbedder()
+    chunk_kwargs = chunk_kwargs or {}
+
+    start = time.perf_counter()
+
+    # 1. Load
+    logger.info("Loading %s …", path.name)
+    loader = DocumentLoader()
+    text = loader.load(path)
+
+    # 2. Chunk
+    logger.info("Chunking with strategy=%r …", strategy)
+    chunker = _get_chunker(strategy, **chunk_kwargs)
+    chunks = chunker.chunk(text, source=path.name)
+    logger.info("Produced %d chunks", len(chunks))
+
+    if not chunks:
+        raise RuntimeError(f"No chunks produced from {path.name}. Check the file contents.")
+
+    # 3. Embed + store (with a progress bar for large docs)
+    tokens_before = embedder.total_tokens_used
+    batch_size = 64
+
+    with tqdm(total=len(chunks), desc=f"Embedding [{strategy}]", unit="chunk") as pbar:
+        for i in range(0, len(chunks), batch_size):
+            batch = chunks[i : i + batch_size]
+            store.add_chunks(batch, embedder, batch_size=len(batch))
+            pbar.update(len(batch))
+
+    elapsed = time.perf_counter() - start
+    tokens_used = embedder.total_tokens_used - tokens_before
+    avg_size = sum(c.token_count for c in chunks) / len(chunks)
+
+    stats = IngestionStats(
+        source=path.name,
+        strategy=strategy,
+        num_chunks=len(chunks),
+        tokens_embedded=tokens_used,
+        elapsed_seconds=round(elapsed, 2),
+        chunk_size_avg=round(avg_size, 1),
+    )
+    logger.info("Ingestion complete: %s", stats)
+    return stats
+
+
+def ingest_all_strategies(
+    path: str | Path,
+    store: ChromaVectorStore | None = None,
+    embedder: OpenAIEmbedder | None = None,
+) -> dict[ChunkStrategy, IngestionStats]:
+    """
+    Ingest the same document with all 3 strategies side-by-side.
+    Useful for benchmarking with RAGAS.
+    """
+    store = store or ChromaVectorStore()
+    embedder = embedder or OpenAIEmbedder()
+    results = {}
+    for strategy in ("fixed_size", "recursive", "semantic"):
+        stats = ingest_document(path, strategy=strategy, store=store, embedder=embedder)
+        results[strategy] = stats
+    return results
