@@ -62,7 +62,9 @@ def run_benchmark(
 
         # Fresh collection per strategy to avoid cross-contamination
         collection_name = f"bench_{strategy}_{doc_path.stem}"
-        store = ChromaVectorStore(collection_name=collection_name)
+        store = ChromaVectorStore(
+            collection_name=collection_name, embedding_model=embedder.model
+        )
         store.reset()
 
         # Ingest

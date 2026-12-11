@@ -66,9 +66,11 @@ def demo_single_strategy(strategy: str, doc_path: Path) -> None:
     ))
 
     # Setup
-    store = ChromaVectorStore(collection_name=f"demo_{strategy}")
-    store.reset()   # fresh start
     embedder = OpenAIEmbedder()
+    store = ChromaVectorStore(
+        collection_name=f"demo_{strategy}", embedding_model=embedder.model
+    )
+    store.reset()   # fresh start
 
     # Ingest
     console.print("\n[yellow]📥 Ingesting document…[/yellow]")

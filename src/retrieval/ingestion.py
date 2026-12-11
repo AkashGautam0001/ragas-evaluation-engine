@@ -71,18 +71,24 @@ def ingest_document(
     ----------
     path          : Path to the document (PDF, TXT, DOCX, MD)
     strategy      : Chunking strategy to use
-    store         : ChromaVectorStore (created fresh if None)
+    store         : ChromaVectorStore (default collection if None)
     embedder      : OpenAIEmbedder (created fresh if None)
     chunk_kwargs  : Extra kwargs forwarded to the chunker constructor
+
+    Re-ingesting the same file replaces its previous chunks for this
+    strategy, so edited documents never leave stale chunks behind.
 
     Returns
     -------
     IngestionStats with timing, chunk count, token usage
     """
     path = Path(path)
-    store = store or ChromaVectorStore()
     embedder = embedder or OpenAIEmbedder()
-    chunk_kwargs = chunk_kwargs or {}
+    store = store or ChromaVectorStore(embedding_model=embedder.model)
+    chunk_kwargs = dict(chunk_kwargs or {})
+    if strategy == "semantic":
+        # Share the embedder: one cache, one token counter, one client.
+        chunk_kwargs.setdefault("embedder", embedder)
 
     start = time.perf_counter()
 
@@ -103,6 +109,12 @@ def ingest_document(
     # 3. Embed + store (with a progress bar for large docs)
     tokens_before = embedder.total_tokens_used
     batch_size = 64
+
+    # Drop chunks from any previous ingestion of this file + strategy first,
+    # then upsert batch by batch (deleting per batch would wipe earlier ones).
+    removed = store.delete_by_source(path.name, strategy=chunker.name)
+    if removed:
+        logger.info("Replaced %d previously stored chunks for %s", removed, path.name)
 
     with tqdm(total=len(chunks), desc=f"Embedding [{strategy}]", unit="chunk") as pbar:
         for i in range(0, len(chunks), batch_size):
@@ -128,17 +140,27 @@ def ingest_document(
 
 def ingest_all_strategies(
     path: str | Path,
-    store: ChromaVectorStore | None = None,
     embedder: OpenAIEmbedder | None = None,
+    collection_prefix: str | None = None,
+    persist_dir: str | None = None,
 ) -> dict[ChunkStrategy, IngestionStats]:
     """
     Ingest the same document with all 3 strategies side-by-side.
     Useful for benchmarking with RAGAS.
+
+    Each strategy gets its own collection (``<prefix>_<strategy>``) so that
+    retrieval for one strategy can never return another strategy's chunks.
     """
-    store = store or ChromaVectorStore()
     embedder = embedder or OpenAIEmbedder()
-    results = {}
+    prefix = collection_prefix or settings.chroma_collection_name
+    results: dict[ChunkStrategy, IngestionStats] = {}
     for strategy in ("fixed_size", "recursive", "semantic"):
-        stats = ingest_document(path, strategy=strategy, store=store, embedder=embedder)
-        results[strategy] = stats
+        store = ChromaVectorStore(
+            persist_dir=persist_dir,
+            collection_name=f"{prefix}_{strategy}",
+            embedding_model=embedder.model,
+        )
+        results[strategy] = ingest_document(
+            path, strategy=strategy, store=store, embedder=embedder
+        )
     return results
