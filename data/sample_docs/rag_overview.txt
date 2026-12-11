@@ -1,0 +1,101 @@
+Retrieval-Augmented Generation: An Overview
+
+1. What Is Retrieval-Augmented Generation?
+
+Retrieval-Augmented Generation (RAG) is a technique that combines information retrieval with language model generation. Instead of relying only on what a language model memorised during training, a RAG system retrieves relevant documents from a knowledge base at query time and uses them as context to generate grounded answers.
+
+The idea is simple. When a user asks a question, the system first searches a collection of documents for passages that are likely to contain the answer. Those passages are then inserted into the prompt, and the language model is instructed to answer using that context. Because the answer is grounded in retrieved text, RAG reduces hallucination, keeps answers up to date without retraining the model, and makes it possible to cite the sources behind each claim.
+
+RAG is widely used for question answering over company documentation, customer support assistants, research tools, and any application where answers must be traceable to a trusted body of text.
+
+2. The Main Components of a RAG System
+
+A RAG system has four main components that work together as a pipeline.
+
+The first component is a document store or vector database. It holds the knowledge base: the chunks of text that can be retrieved, together with their embeddings and metadata such as the source file name.
+
+The second component is an embedding model. An embedding model converts text into vectors, which are lists of numbers that capture meaning. Texts with similar meaning produce vectors that are close together, which is what makes semantic search possible.
+
+The third component is a retriever. The retriever embeds the user's question with the same embedding model, compares that vector against the stored vectors, and returns the most similar chunks. The number of chunks returned is usually called top-k.
+
+The fourth component is a language model, also called the generator. It receives the user's question together with the retrieved context and generates an answer from that context. A good prompt tells the model to use only the provided context, to cite its sources, and to say when the context does not contain enough information.
+
+Before any of this can happen, documents go through an ingestion pipeline: they are loaded, split into chunks, embedded, and stored in the vector database.
+
+3. What Is Chunking?
+
+Chunking is the process of splitting large documents into smaller pieces before embedding them. Embedding models and language models have limited context windows, and a single vector cannot faithfully represent a long document that covers many topics. Splitting documents into chunks lets the retriever return only the passages that are relevant to a question.
+
+Chunk size is a trade-off. Chunks that are too small lose context: a sentence on its own may not make sense without its neighbours. Chunks that are too large dilute the signal: the relevant sentence is buried among unrelated text, which hurts retrieval precision and wastes the language model's context window. Many systems also use overlap, repeating a few tokens from the end of one chunk at the start of the next, so that an idea split across a boundary is still retrievable.
+
+Common strategies include fixed-size chunking, recursive chunking, and semantic chunking.
+
+4. The Three Chunking Strategies
+
+4.1 Fixed-Size Chunking
+
+Fixed-size chunking splits a document every N tokens, optionally with an overlap of M tokens between neighbouring chunks. It ignores the structure of the text entirely.
+
+Its strengths are that it is simple, fast, deterministic, and requires no calls to an embedding model during chunking. That makes it a good baseline for benchmarking and a reasonable choice for homogeneous data such as logs or records. Its weakness is that it can cut a sentence or a paragraph in half, separating an idea from the context needed to understand it.
+
+4.2 Recursive Chunking
+
+Recursive chunking tries to split text on natural boundaries, in order of preference. It first tries to split on paragraph breaks. If a piece is still larger than the target size, it splits that piece on line breaks, then on sentence endings, then on clauses, and finally on individual words. It keeps recursing until every piece fits within the size limit, and then merges small neighbouring pieces back together up to that limit.
+
+Because it respects the structure of the document wherever possible, recursive chunking usually keeps complete sentences and paragraphs together. It is a strong default for mixed or unknown documents such as articles, technical documentation, and reports.
+
+4.3 Semantic Chunking
+
+Semantic chunking groups sentences by meaning rather than by length. The document is split into sentences, and each sentence (usually together with a small window of neighbouring sentences) is embedded. The system then computes the cosine similarity between the embeddings of adjacent sentences. When the similarity drops below a chosen threshold, that is treated as a change of topic and a new chunk begins.
+
+The result is chunks of variable length where each chunk covers one coherent topic.
+
+5. How Semantic Chunking Differs from Fixed-Size Chunking
+
+Fixed-size chunking decides where to split by counting tokens. Semantic chunking decides where to split by measuring meaning.
+
+A fixed-size chunker produces chunks of nearly equal length, and its boundaries fall wherever the token count happens to run out, often in the middle of a sentence or a topic. A semantic chunker produces chunks of different lengths, and its boundaries fall where the topic changes, so each chunk tends to be about one thing.
+
+The two strategies also differ in cost. Fixed-size chunking is essentially free and instantaneous. Semantic chunking must call an embedding model for every sentence window during ingestion, which makes it slower and more expensive. In exchange, it often produces chunks that are easier to retrieve precisely, which matters most for long documents that move between many different topics.
+
+6. Evaluating RAG with RAGAS
+
+RAGAS (Retrieval Augmented Generation Assessment) is a framework for evaluating RAG pipelines. It uses a language model as a judge, so many of its metrics can be computed without a large set of human-labelled answers. RAGAS measures four core properties of a RAG pipeline: faithfulness, answer relevancy, context precision, and context recall. Each metric is a score between 0 and 1, where higher is better.
+
+6.1 Faithfulness
+
+Faithfulness measures hallucination resistance. It checks whether the claims made in the generated answer are supported by the retrieved context. The answer is broken into individual claims, and the score is the fraction of those claims that can be inferred from the context. A low faithfulness score means the model is adding information that did not come from the retrieved documents.
+
+6.2 Answer Relevancy
+
+Answer relevancy measures whether the answer actually addresses the question that was asked. An answer can be faithful to the context and still be off-topic, incomplete, or padded with unnecessary detail. RAGAS estimates relevancy by generating questions from the answer and comparing them with the original question: a relevant answer leads back to the same question.
+
+6.3 Context Precision
+
+Context precision measures the signal-to-noise ratio of retrieval. Of the chunks that were retrieved, how many were actually relevant to answering the question, and were the relevant ones ranked near the top? Low context precision means the retriever is bringing in noise, which can distract the language model.
+
+6.4 Context Recall
+
+Context recall measures retrieval coverage. It compares the retrieved context with a reference (ground-truth) answer and asks how much of the information in that reference is supported by the retrieved chunks. Low context recall means the retriever is missing information that is needed for a complete answer.
+
+Together, faithfulness and answer relevancy evaluate the generation step, while context precision and context recall evaluate the retrieval step. A perfect pipeline scores close to 1.0 on all four.
+
+7. Production Best Practices for RAG Systems
+
+Evaluate before you optimise. Build a test set of realistic questions with reference answers from your own domain, measure a baseline with RAGAS, and change one thing at a time so that you know which change helped.
+
+Choose the chunking strategy with data, not intuition. The best strategy depends on the corpus. Benchmark fixed-size, recursive, and semantic chunking on your own documents and questions, and tune chunk size and overlap.
+
+Use the same embedding model for ingestion and for queries. Vectors from different models are not comparable, and switching models requires re-embedding the whole knowledge base.
+
+Make ingestion idempotent. Give each chunk a deterministic identifier derived from its source and content, so that re-ingesting a document updates it instead of creating duplicates.
+
+Store useful metadata with every chunk, such as the source file, page, and chunking strategy. Metadata enables filtering, citations, and debugging.
+
+Write a strict prompt. Instruct the model to answer only from the provided context, to cite sources, and to say clearly when the context is not sufficient, rather than guessing.
+
+Handle failures gracefully. Batch embedding requests, retry transient errors such as rate limits with exponential back-off, and fail fast with a clear message on permanent errors such as a missing API key.
+
+Monitor in production. Track latency, token usage, and cost, log the retrieved chunks for each answer, and re-run the evaluation set whenever the data, the prompt, or the models change.
+
+Keep secrets out of source control. Load API keys from environment variables or a secrets manager, never from code committed to the repository.
