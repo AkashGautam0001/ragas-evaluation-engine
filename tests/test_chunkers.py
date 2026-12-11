@@ -7,14 +7,10 @@ Run:
 """
 
 import pytest
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
+from src.chunkers.base import Chunk
 from src.chunkers.fixed_size import FixedSizeChunker
 from src.chunkers.recursive import RecursiveChunker
-from src.chunkers.base import Chunk
 
 # ── test corpus ───────────────────────────────────────────────────
 
@@ -172,7 +168,7 @@ class TestFixedSizeRegressions:
             words.append(f"w{len(words)}")
         chunks = chunker.chunk(" ".join(words))
         assert len(chunks) == 2
-        for prev, nxt in zip(chunks, chunks[1:]):
+        for prev, nxt in zip(chunks, chunks[1:], strict=False):
             assert nxt.metadata["token_end"] > prev.metadata["token_end"]
 
     def test_special_token_text_does_not_crash(self):

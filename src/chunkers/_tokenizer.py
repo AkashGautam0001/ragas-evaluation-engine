@@ -10,9 +10,10 @@ download is unavailable (e.g. offline CI).
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any, Callable
+from functools import cache
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ class Tokenizer:
         return len(self.encode(text))
 
 
-@lru_cache(maxsize=None)
+@cache
 def get_tokenizer(model: str) -> Tokenizer:
     """Return a (cached) tokenizer for *model*."""
     try:

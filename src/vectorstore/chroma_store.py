@@ -23,7 +23,8 @@ import hashlib
 import json
 import logging
 import re
-from typing import Any, Protocol, Sequence
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
@@ -307,6 +308,7 @@ class ChromaVectorStore:
                 raw["metadatas"][0],
                 raw["distances"][0],
                 raw["ids"][0],
+                strict=True,
             )
         ]
         results.sort(key=lambda r: r.score)  # Chroma already does; be explicit

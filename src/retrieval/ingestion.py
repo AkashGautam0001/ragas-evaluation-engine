@@ -25,11 +25,11 @@ from typing import Literal
 
 from tqdm import tqdm
 
-from src.chunkers import FixedSizeChunker, RecursiveChunker, SemanticChunker, BaseChunker
+from src.chunkers import BaseChunker, FixedSizeChunker, RecursiveChunker, SemanticChunker
+from src.configs.settings import settings
 from src.embeddings.openai_embedder import OpenAIEmbedder
 from src.retrieval.document_loader import DocumentLoader
 from src.vectorstore.chroma_store import ChromaVectorStore
-from src.configs.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class IngestionStats:
     chunk_size_avg: float
 
 
-def _get_chunker(strategy: ChunkStrategy, **kwargs) -> BaseChunker:
+def _get_chunker(strategy: str, **kwargs) -> BaseChunker:
     if strategy == "fixed_size":
         return FixedSizeChunker(**kwargs)
     elif strategy == "recursive":
@@ -59,7 +59,7 @@ def _get_chunker(strategy: ChunkStrategy, **kwargs) -> BaseChunker:
 
 def ingest_document(
     path: str | Path,
-    strategy: ChunkStrategy = "recursive",
+    strategy: ChunkStrategy | str = "recursive",
     store: ChromaVectorStore | None = None,
     embedder: OpenAIEmbedder | None = None,
     chunk_kwargs: dict | None = None,

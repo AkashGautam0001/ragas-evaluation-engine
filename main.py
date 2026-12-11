@@ -13,16 +13,11 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
-from rich.progress import track
-
-# ── make src importable from project root ─────────────────────────
-sys.path.insert(0, str(Path(__file__).parent))
 
 # Windows consoles/pipes default to cp1252, which cannot encode the emoji
 # and box-drawing characters in our output. Force UTF-8 so redirected
@@ -31,8 +26,8 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
-from src.configs.settings import ConfigurationError, settings
 from src.chunkers import FixedSizeChunker, RecursiveChunker, SemanticChunker
+from src.configs.settings import ConfigurationError
 from src.embeddings.openai_embedder import OpenAIEmbedder
 from src.retrieval.document_loader import DocumentLoader
 from src.retrieval.ingestion import ingest_document

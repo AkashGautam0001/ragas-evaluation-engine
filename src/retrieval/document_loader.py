@@ -52,8 +52,8 @@ class DocumentLoader:
     def _load_pdf(p: Path) -> str:
         try:
             from pypdf import PdfReader
-        except ImportError:
-            raise ImportError("Install pypdf: pip install pypdf")
+        except ImportError as exc:
+            raise ImportError("Install pypdf: pip install -r requirements.txt") from exc
 
         reader = PdfReader(str(p))
         pages = []
@@ -70,8 +70,8 @@ class DocumentLoader:
     def _load_docx(p: Path) -> str:
         try:
             from docx import Document
-        except ImportError:
-            raise ImportError("Install python-docx: pip install python-docx")
+        except ImportError as exc:
+            raise ImportError("Install python-docx: pip install -r requirements.txt") from exc
 
         doc = Document(str(p))
         paragraphs = [para.text for para in doc.paragraphs if para.text.strip()]

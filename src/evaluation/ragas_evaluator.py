@@ -56,9 +56,10 @@ import concurrent.futures
 import json
 import logging
 import math
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, TypeVar
+from typing import Any, TypeVar
 
 import pandas as pd
 
@@ -146,7 +147,7 @@ class EvalReport:
 
 # ── helpers ───────────────────────────────────────────────────────
 
-def _run_coroutine(factory: Callable[[], Awaitable[T]]) -> T:
+def _run_coroutine(factory: Callable[[], Coroutine[Any, Any, T]]) -> T:
     """
     Run a coroutine from sync code, even if an event loop is already
     running (e.g. inside Jupyter), by using a worker thread in that case.
@@ -272,7 +273,7 @@ class RAGASEvaluator:
             for s in samples
         ]
         rows = await asyncio.gather(*tasks)
-        return [dict(zip(metrics, row)) for row in rows]
+        return [dict(zip(metrics, row, strict=True)) for row in rows]
 
     # ── public ────────────────────────────────────────────────
 

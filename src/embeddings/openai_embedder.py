@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import OrderedDict
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -83,7 +83,7 @@ class OpenAIEmbedder:
 
     def _cache_key(self, text: str) -> str:
         # Model is part of the key: vectors from different models differ.
-        return hashlib.sha256(f"{self.model}\x1f{text}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"{self.model}\x1f{text}".encode()).hexdigest()
 
     def _cache_get(self, key: str) -> list[float] | None:
         vec = self._cache.get(key)
@@ -182,7 +182,7 @@ class OpenAIEmbedder:
                 vecs = self._call_api(miss_texts[start:end])
                 if self.normalize:
                     vecs = self._normalize(vecs)
-                for key, vec in zip(miss_keys[start:end], vecs):
+                for key, vec in zip(miss_keys[start:end], vecs, strict=True):
                     self._cache_put(key, vec)
                     for pos in misses[key]:
                         results[pos] = vec
