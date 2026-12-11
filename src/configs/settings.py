@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None)
     embedding_model: str = Field(default="text-embedding-3-small")
     chat_model: str = Field(default="gpt-4o-mini")
+    openai_timeout_seconds: float = Field(default=60.0, gt=0)
+    openai_max_retries: int = Field(default=4, ge=0, le=10)
+    embedding_cache_size: int = Field(default=10_000, ge=0)
 
     # ── Vector store ──────────────────────────────────────────
     chroma_persist_dir: str = Field(default="./chroma_db")

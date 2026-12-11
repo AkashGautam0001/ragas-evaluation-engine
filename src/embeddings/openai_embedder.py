@@ -3,9 +3,10 @@
 Production-grade OpenAI embedding client.
 
 Features
-  • Automatic batching  (max 2 048 texts per API call)
-  • In-memory LRU cache (avoid re-embedding identical text)
-  • Exponential back-off retry via tenacity
+  • Automatic batching  (≤ 2 048 texts AND ≤ ~250k tokens per API call)
+  • Bounded in-memory LRU cache keyed by (model, text)
+  • Retries transient errors only (429 / timeouts / 5xx); fails fast otherwise
+  • Clear errors for empty or over-long inputs before any API call
   • L2-normalised vectors (cosine sim becomes a dot product → faster)
   • Usage tracking (tokens consumed)
 
@@ -19,30 +20,27 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from functools import lru_cache
+from collections import OrderedDict
 from typing import Sequence
 
 import numpy as np
-from openai import OpenAI, RateLimitError, APIError
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-    before_sleep_log,
-)
 
+from src.chunkers._tokenizer import get_tokenizer
 from src.configs.settings import settings
+from src.openai_client import make_openai_client, transient_retry
 
 logger = logging.getLogger(__name__)
 
-# ── constants ─────────────────────────────────────────────────────
-_MAX_BATCH = 2048  # OpenAI hard limit per request
-_CACHE_SIZE = 4096  # LRU cache entries (tune for your RAM)
+# ── API limits ────────────────────────────────────────────────────
+_MAX_BATCH = 2048                # max inputs per request
+_MAX_BATCH_TOKENS = 250_000      # API limit is 300k tokens/request; keep headroom
+_MAX_INPUT_TOKENS = 8191         # per-input limit of text-embedding-3 models
 
-
-def _text_hash(text: str) -> str:
-    return hashlib.md5(text.encode()).hexdigest()
+_DIMENSIONS = {
+    "text-embedding-3-small": 1536,
+    "text-embedding-3-large": 3072,
+    "text-embedding-ada-002": 1536,
+}
 
 
 class OpenAIEmbedder:
@@ -54,98 +52,142 @@ class OpenAIEmbedder:
     embedder = OpenAIEmbedder()
     vectors  = embedder.embed(["hello world", "foo bar"])
     # → list[list[float]], shape (2, 1536)
+
+    Parameters
+    ----------
+    model      : Embedding model (default: settings.embedding_model)
+    normalize  : L2-normalise vectors
+    cache_size : Max cached vectors (default: settings.embedding_cache_size;
+                 0 disables caching)
     """
 
     def __init__(
         self,
         model: str | None = None,
         normalize: bool = True,
+        cache_size: int | None = None,
     ):
         self.model = model or settings.embedding_model
         self.normalize = normalize
-        self._client = OpenAI(api_key=settings.require_openai_key())
-        self._cache: dict[str, list[float]] = {}
+        self.cache_size = settings.embedding_cache_size if cache_size is None else cache_size
+        if self.cache_size < 0:
+            raise ValueError(f"cache_size must be >= 0 (got {self.cache_size})")
+
+        self._client = make_openai_client()  # raises ConfigurationError if no key
+        self._tokenizer = get_tokenizer(self.model)
+        self._cache: OrderedDict[str, list[float]] = OrderedDict()
         self.total_tokens_used: int = 0
+        self.cache_hits: int = 0
 
-    # ── private ───────────────────────────────────────────────
+    # ── cache ─────────────────────────────────────────────────
 
-    @retry(
-        retry=retry_if_exception_type((RateLimitError, APIError)),
-        stop=stop_after_attempt(4),
-        wait=wait_exponential(multiplier=1, min=2, max=30),
-        before_sleep=before_sleep_log(logger, logging.WARNING),
-        reraise=True,
-    )
+    def _cache_key(self, text: str) -> str:
+        # Model is part of the key: vectors from different models differ.
+        return hashlib.sha256(f"{self.model}\x1f{text}".encode("utf-8")).hexdigest()
+
+    def _cache_get(self, key: str) -> list[float] | None:
+        vec = self._cache.get(key)
+        if vec is not None:
+            self._cache.move_to_end(key)
+            self.cache_hits += 1
+        return vec
+
+    def _cache_put(self, key: str, vec: list[float]) -> None:
+        if self.cache_size == 0:
+            return
+        self._cache[key] = vec
+        self._cache.move_to_end(key)
+        while len(self._cache) > self.cache_size:
+            self._cache.popitem(last=False)  # evict least recently used
+
+    # ── API ───────────────────────────────────────────────────
+
+    @transient_retry(logger)
     def _call_api(self, texts: list[str]) -> list[list[float]]:
-        """One batched API call with retry logic."""
-        response = self._client.embeddings.create(
-            model=self.model,
-            input=texts,
-        )
-        self.total_tokens_used += response.usage.total_tokens
-        # Always sort by index — OpenAI may reorder
+        """One batched API call; transient errors are retried."""
+        response = self._client.embeddings.create(model=self.model, input=texts)
+        if response.usage is not None:
+            self.total_tokens_used += response.usage.total_tokens
+        if len(response.data) != len(texts):
+            raise RuntimeError(
+                f"Embedding API returned {len(response.data)} vectors for {len(texts)} inputs"
+            )
+        # Always sort by index — never rely on response order
         return [e.embedding for e in sorted(response.data, key=lambda e: e.index)]
 
     def _normalize(self, vectors: list[list[float]]) -> list[list[float]]:
-        """L2-normalise so cosine sim == dot product (faster in ChromaDB)."""
+        """L2-normalise so cosine sim == dot product."""
         result = []
         for v in vectors:
-            arr = np.array(v, dtype=np.float32)
+            arr = np.asarray(v, dtype=np.float32)
             norm = np.linalg.norm(arr)
             result.append((arr / norm if norm > 0 else arr).tolist())
         return result
+
+    def _batches(self, texts: list[str], token_counts: list[int]):
+        """Yield (start, end) ranges within both the count and token limits."""
+        start, tokens = 0, 0
+        for i, n in enumerate(token_counts):
+            if i > start and (i - start >= _MAX_BATCH or tokens + n > _MAX_BATCH_TOKENS):
+                yield start, i
+                start, tokens = i, 0
+            tokens += n
+        if start < len(texts):
+            yield start, len(texts)
 
     # ── public ────────────────────────────────────────────────
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """
-        Embed a list of strings.  Uses cache for repeated texts.
-        Automatically batches to stay under the 2 048-text limit.
+        Embed a list of strings, in order. Cached texts are not re-sent.
 
-        Parameters
-        ----------
-        texts : Any sequence of strings
-
-        Returns
-        -------
-        list[list[float]] in the same order as *texts*
+        Raises
+        ------
+        ValueError : an input is empty or longer than the model accepts
+        openai.APIError : after retries are exhausted (transient) or
+                          immediately (permanent, e.g. invalid key)
         """
         texts = list(texts)
         if not texts:
             return []
 
-        results: dict[int, list[float]] = {}
-        to_embed: list[tuple[int, str]] = []  # (original index, text)
+        results: list[list[float] | None] = [None] * len(texts)
+        misses: dict[str, list[int]] = {}  # cache key → positions needing it
+        miss_texts: list[str] = []
 
-        # Check cache first
         for i, t in enumerate(texts):
-            h = _text_hash(t)
-            if h in self._cache:
-                results[i] = self._cache[h]
+            if not isinstance(t, str) or not t.strip():
+                raise ValueError(f"Cannot embed empty text (input #{i})")
+            key = self._cache_key(t)
+            cached = self._cache_get(key)
+            if cached is not None:
+                results[i] = cached
+            elif key in misses:
+                misses[key].append(i)  # duplicate within this call: embed once
             else:
-                to_embed.append((i, t))
+                misses[key] = [i]
+                miss_texts.append(t)
 
-        # Batch the cache misses
-        if to_embed:
-            indices, raw_texts = zip(*to_embed)
-            indices = list(indices)
-            raw_texts = list(raw_texts)
+        if miss_texts:
+            token_counts = [self._tokenizer.count(t) for t in miss_texts]
+            for i, n in enumerate(token_counts):
+                if n > _MAX_INPUT_TOKENS:
+                    raise ValueError(
+                        f"Input of {n} tokens exceeds the {_MAX_INPUT_TOKENS}-token limit "
+                        f"of {self.model}; chunk the text smaller (text starts: {miss_texts[i][:60]!r})"
+                    )
 
-            vectors_flat: list[list[float]] = []
-            for batch_start in range(0, len(raw_texts), _MAX_BATCH):
-                batch = raw_texts[batch_start : batch_start + _MAX_BATCH]
-                vecs = self._call_api(batch)
+            miss_keys = list(misses)
+            for start, end in self._batches(miss_texts, token_counts):
+                vecs = self._call_api(miss_texts[start:end])
                 if self.normalize:
                     vecs = self._normalize(vecs)
-                vectors_flat.extend(vecs)
+                for key, vec in zip(miss_keys[start:end], vecs):
+                    self._cache_put(key, vec)
+                    for pos in misses[key]:
+                        results[pos] = vec
 
-            # Store in cache and results
-            for idx, text, vec in zip(indices, raw_texts, vectors_flat):
-                h = _text_hash(text)
-                self._cache[h] = vec
-                results[idx] = vec
-
-        return [results[i] for i in range(len(texts))]
+        return results  # type: ignore[return-value]  # every slot is filled
 
     def embed_one(self, text: str) -> list[float]:
         """Convenience method for a single string."""
@@ -157,9 +199,4 @@ class OpenAIEmbedder:
     @property
     def dimensions(self) -> int:
         """Embedding dimensionality for the current model."""
-        _dims = {
-            "text-embedding-3-small": 1536,
-            "text-embedding-3-large": 3072,
-            "text-embedding-ada-002": 1536,
-        }
-        return _dims.get(self.model, 1536)
+        return _DIMENSIONS.get(self.model, 1536)
