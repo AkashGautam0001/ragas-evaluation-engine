@@ -18,23 +18,10 @@ Tradeoffs:
 """
 
 from __future__ import annotations
-from src.chunkers.base import BaseChunker, Chunk
+
+from src.chunkers._tokenizer import get_tokenizer
+from src.chunkers.base import BaseChunker, Chunk, resolve_chunk_sizes
 from src.configs.settings import settings
-
-
-def _make_encoder(model: str):
-    """Return a (encode, decode) pair. Falls back to word splitting."""
-    try:
-        import tiktoken
-        enc = tiktoken.encoding_for_model(model)
-        return enc.encode, enc.decode
-    except Exception:
-        # Offline / network-blocked fallback: treat each word as one token
-        def word_encode(text: str) -> list[str]:
-            return text.split()
-        def word_decode(tokens: list[str]) -> str:
-            return " ".join(tokens)
-        return word_encode, word_decode
 
 
 class FixedSizeChunker(BaseChunker):
@@ -43,9 +30,11 @@ class FixedSizeChunker(BaseChunker):
 
     Parameters
     ----------
-    chunk_size    : Target tokens per chunk
-    chunk_overlap : Token overlap between adjacent chunks
-    model         : tiktoken model name (for exact token counting)
+    chunk_size    : Target tokens per chunk (default: settings.default_chunk_size)
+    chunk_overlap : Token overlap between adjacent chunks; 0 is allowed
+                    (default: settings.default_chunk_overlap)
+    model         : Model name used to pick the tiktoken encoding
+                    (default: settings.embedding_model)
     """
 
     name = "fixed_size"
@@ -54,46 +43,50 @@ class FixedSizeChunker(BaseChunker):
         self,
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
-        model: str = "text-embedding-3-small",
+        model: str | None = None,
     ):
-        self.chunk_size = chunk_size or settings.default_chunk_size
-        self.chunk_overlap = chunk_overlap or settings.default_chunk_overlap
+        self.chunk_size, self.chunk_overlap = resolve_chunk_sizes(
+            chunk_size,
+            chunk_overlap,
+            settings.default_chunk_size,
+            settings.default_chunk_overlap,
+        )
+        self._tokenizer = get_tokenizer(model or settings.embedding_model)
 
-        if self.chunk_overlap >= self.chunk_size:
-            raise ValueError("chunk_overlap must be < chunk_size")
-
-        self._encode, self._decode = _make_encoder(model)
+    def __repr__(self) -> str:
+        return f"FixedSizeChunker(chunk_size={self.chunk_size}, chunk_overlap={self.chunk_overlap})"
 
     def chunk(self, text: str, source: str = "unknown", **kwargs) -> list[Chunk]:
-        tokens = self._encode(text)
+        tokens = self._tokenizer.encode(text)
         if not tokens:
             return []
 
         chunks: list[Chunk] = []
         step = self.chunk_size - self.chunk_overlap
 
-        for chunk_num, start in enumerate(range(0, len(tokens), step)):
-            end = start + self.chunk_size
+        for start in range(0, len(tokens), step):
+            end = min(start + self.chunk_size, len(tokens))
             window = tokens[start:end]
-            if not window:
+
+            chunk_text = self._tokenizer.decode(window).strip()
+            if chunk_text:
+                chunks.append(Chunk(
+                    text=chunk_text,
+                    metadata={
+                        "source": source,
+                        "strategy": self.name,
+                        "chunk_size": self.chunk_size,
+                        "chunk_overlap": self.chunk_overlap,
+                        "token_start": start,
+                        "token_end": end,
+                    },
+                    chunk_index=len(chunks),  # stays sequential if a window is skipped
+                    token_count=len(window),
+                ))
+
+            # This window reached the end of the document. Without this break
+            # the next window would be a pure duplicate of the overlap tail.
+            if end >= len(tokens):
                 break
-
-            chunk_text = self._decode(window).strip()
-            if not chunk_text:
-                continue
-
-            chunks.append(Chunk(
-                text=chunk_text,
-                metadata={
-                    "source": source,
-                    "strategy": self.name,
-                    "chunk_size": self.chunk_size,
-                    "chunk_overlap": self.chunk_overlap,
-                    "token_start": start,
-                    "token_end": min(end, len(tokens)),
-                },
-                chunk_index=chunk_num,
-                token_count=len(window),
-            ))
 
         return chunks

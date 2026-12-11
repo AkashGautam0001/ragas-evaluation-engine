@@ -144,5 +144,93 @@ class TestChunkDataclass:
         assert c.token_count == 0   # must be set by chunker
 
 
+# ── Regression tests ──────────────────────────────────────────────
+
+class TestChunkSizeValidation:
+
+    @pytest.mark.parametrize("cls", [FixedSizeChunker, RecursiveChunker])
+    def test_zero_overlap_is_respected(self, cls):
+        # Previously `0 or default` silently replaced 0 with the default (64),
+        # which then raised because 64 >= chunk_size.
+        chunker = cls(chunk_size=50, chunk_overlap=0)
+        assert chunker.chunk_overlap == 0
+
+    @pytest.mark.parametrize("cls", [FixedSizeChunker, RecursiveChunker])
+    @pytest.mark.parametrize("size,overlap", [(0, 0), (-5, 0), (50, -1), (50, 50)])
+    def test_invalid_sizes_raise(self, cls, size, overlap):
+        with pytest.raises(ValueError):
+            cls(chunk_size=size, chunk_overlap=overlap)
+
+
+class TestFixedSizeRegressions:
+
+    def test_no_duplicate_tail_chunk(self):
+        # With size=50, overlap=10 (step 40), a document of 81-90 tokens used to
+        # yield a 3rd chunk (start=80) lying entirely inside the 2nd one.
+        chunker = FixedSizeChunker(chunk_size=50, chunk_overlap=10)
+        words: list[str] = []
+        while chunker._tokenizer.count(" ".join(words)) <= 85:
+            words.append(f"w{len(words)}")
+        chunks = chunker.chunk(" ".join(words))
+        assert len(chunks) == 2
+        for prev, nxt in zip(chunks, chunks[1:]):
+            assert nxt.metadata["token_end"] > prev.metadata["token_end"]
+
+    def test_special_token_text_does_not_crash(self):
+        chunker = FixedSizeChunker(chunk_size=50, chunk_overlap=5)
+        chunks = chunker.chunk("GPT models end documents with <|endoftext|> markers.")
+        assert "<|endoftext|>" in chunks[0].text
+
+
+class TestRecursiveRegressions:
+
+    def test_unbroken_text_is_not_letter_spaced(self):
+        # Previously a long run without spaces was split into characters
+        # and rejoined with spaces: "abc" -> "a b c".
+        blob = "x7Hq2" * 400
+        chunker = RecursiveChunker(chunk_size=50, chunk_overlap=0)
+        joined = "".join(c.text for c in chunker.chunk(blob))
+        assert joined == blob
+
+    def test_paragraph_breaks_preserved(self):
+        # Paragraphs merged into one chunk must keep their "\n\n" separator
+        # (previously they were re-joined with a single space).
+        para = "This paragraph has a handful of words in it."
+        text = "\n\n".join([para] * 6)
+        chunker = RecursiveChunker(chunk_size=30, chunk_overlap=0)
+        chunks = chunker.chunk(text)
+        assert len(chunks) > 1
+        for c in chunks:
+            assert "\n\n" in c.text
+            assert c.text.split("\n\n") == [para] * len(c.text.split("\n\n"))
+
+    def test_sentence_punctuation_kept_at_boundaries(self):
+        chunker = RecursiveChunker(chunk_size=20, chunk_overlap=0)
+        text = " ".join(f"Sentence number {i} is here." for i in range(20))
+        for c in chunker.chunk(text):
+            assert c.text.endswith(".")
+
+    @pytest.mark.parametrize("overlap", [0, 8, 30])
+    def test_chunks_never_exceed_size(self, overlap):
+        size = 64
+        chunker = RecursiveChunker(chunk_size=size, chunk_overlap=overlap)
+        for c in chunker.chunk(LONG_TEXT):
+            assert c.token_count <= size
+
+    def test_overlap_carries_previous_content(self):
+        chunker = RecursiveChunker(chunk_size=30, chunk_overlap=15)
+        text = " ".join(f"Fact {i} is true." for i in range(30))
+        chunks = chunker.chunk(text)
+        assert len(chunks) > 1
+        last_sentence_of_first = chunks[0].text.split(". ")[-1]
+        assert last_sentence_of_first in chunks[1].text
+
+    def test_custom_separators_without_fallback(self):
+        chunker = RecursiveChunker(chunk_size=10, chunk_overlap=0, separators=["\n\n"])
+        chunks = chunker.chunk("word " * 100)
+        assert len(chunks) > 1
+        assert all(c.token_count <= 10 for c in chunks)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
