@@ -17,6 +17,7 @@ import logging
 
 from openai import (
     APIConnectionError,  # includes APITimeoutError
+    AsyncOpenAI,
     InternalServerError,
     OpenAI,
     RateLimitError,
@@ -44,6 +45,19 @@ def make_openai_client() -> OpenAI:
         api_key=settings.require_openai_key(),
         timeout=settings.openai_timeout_seconds,
         max_retries=0,  # retries are handled by `transient_retry`
+    )
+
+
+def make_async_openai_client() -> AsyncOpenAI:
+    """
+    Async client for RAGAS judge calls. RAGAS drives the requests itself,
+    so here the SDK's built-in retries (which only retry transient errors)
+    are used instead of `transient_retry`.
+    """
+    return AsyncOpenAI(
+        api_key=settings.require_openai_key(),
+        timeout=settings.openai_timeout_seconds,
+        max_retries=settings.openai_max_retries,
     )
 
 

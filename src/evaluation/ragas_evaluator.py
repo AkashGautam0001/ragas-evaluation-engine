@@ -5,8 +5,9 @@ RAGAS evaluation harness.
 What is RAGAS?
 ──────────────
 RAGAS (Retrieval Augmented Generation Assessment) evaluates your
-RAG pipeline along 4 core axes WITHOUT needing human annotations
-— it uses an LLM-as-judge approach.
+RAG pipeline along 4 core axes using an LLM-as-judge approach.
+Faithfulness and answer relevancy need no labels; context precision
+and context recall compare against a reference (ground-truth) answer.
 
 The 4 Core Metrics
 ──────────────────
@@ -36,27 +37,54 @@ Perfect pipeline = all 4 scores close to 1.0.
 Usage
 -----
   evaluator = RAGASEvaluator(pipeline)
-  report    = evaluator.evaluate(test_dataset)
+  report    = evaluator.evaluate(load_eval_dataset("data/eval/rag_overview_qa.jsonl"))
   report.print_summary()
-  report.to_csv("results.csv")
+  report.to_csv("results/samples.csv")
+
+Robustness
+  • A failing pipeline call or metric affects only that sample/metric:
+    its score is NaN and the error is kept in the report.
+  • Judge calls run concurrently, bounded by `max_concurrency`.
+  • Input samples are never mutated, so one dataset can be reused
+    across strategies.
 """
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import json
 import logging
+import math
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Mapping, TypeVar
 
 import pandas as pd
 
+from src.configs.settings import settings
+
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
+# metric name → the inputs its `ascore` takes
+METRIC_INPUTS: dict[str, tuple[str, ...]] = {
+    "faithfulness": ("user_input", "response", "retrieved_contexts"),
+    "answer_relevancy": ("user_input", "response"),
+    "context_precision": ("user_input", "reference", "retrieved_contexts"),
+    "context_recall": ("user_input", "retrieved_contexts", "reference"),
+}
+DEFAULT_METRICS: tuple[str, ...] = tuple(METRIC_INPUTS)
+
+
+# ── data types ────────────────────────────────────────────────────
 
 @dataclass
 class EvalSample:
     """One Q&A pair for evaluation."""
     question: str
-    ground_truth: str             # reference answer for context_recall
+    ground_truth: str             # reference answer for context precision/recall
     contexts: list[str] = field(default_factory=list)   # filled at eval time
     answer: str = ""              # filled at eval time
 
@@ -65,15 +93,20 @@ class EvalSample:
 class EvalReport:
     """Aggregated + per-sample RAGAS results."""
     strategy: str
-    scores: dict[str, float]       # metric → mean score
-    per_sample: list[dict]         # raw per-question scores
+    scores: dict[str, float]       # metric → mean score (NaN if nothing scored)
+    per_sample: list[dict]         # one row per question: answer, scores, errors
     num_samples: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def num_failed(self) -> int:
+        return sum(1 for row in self.per_sample if row.get("errors"))
 
     def print_summary(self) -> None:
-        from rich.table import Table
         from rich.console import Console
-        console = Console()
+        from rich.table import Table
 
+        console = Console()
         table = Table(title=f"RAGAS Report — Strategy: {self.strategy!r}")
         table.add_column("Metric", style="cyan")
         table.add_column("Score", style="green")
@@ -88,40 +121,160 @@ class EvalReport:
 
         for metric, score in sorted(self.scores.items()):
             interp = interpretations.get(metric, "")
+            if math.isnan(score):
+                table.add_row(metric, "[red]n/a[/red]", interp)
+                continue
             color = "green" if score >= 0.7 else ("yellow" if score >= 0.5 else "red")
             table.add_row(metric, f"[{color}]{score:.4f}[/{color}]", interp)
 
         console.print(table)
+        if self.num_failed:
+            console.print(
+                f"[yellow]⚠️  {self.num_failed}/{self.num_samples} samples had errors "
+                "(see the 'errors' column in the CSV)[/yellow]"
+            )
 
     def to_dataframe(self) -> pd.DataFrame:
         return pd.DataFrame(self.per_sample)
 
-    def to_csv(self, path: str) -> None:
+    def to_csv(self, path: str | Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         self.to_dataframe().to_csv(path, index=False)
         logger.info("Saved eval results to %s", path)
 
 
+# ── helpers ───────────────────────────────────────────────────────
+
+def _run_coroutine(factory: Callable[[], Awaitable[T]]) -> T:
+    """
+    Run a coroutine from sync code, even if an event loop is already
+    running (e.g. inside Jupyter), by using a worker thread in that case.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(factory())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(factory())).result()
+
+
+def _mean(values: list[float]) -> float:
+    real = [v for v in values if not math.isnan(v)]
+    return sum(real) / len(real) if real else float("nan")
+
+
+# ── evaluator ─────────────────────────────────────────────────────
+
 class RAGASEvaluator:
     """
-    Wraps the RAGAS library with a clean interface.
+    Runs the RAG pipeline on a question set and scores it with RAGAS.
 
     Parameters
     ----------
-    pipeline : RAGPipeline — used to generate answers + retrieve context
-    strategy : Label for the current chunking strategy (for reports)
+    pipeline        : RAGPipeline — generates answers + retrieves context
+    strategy        : Label for the current chunking strategy (for reports)
+    judge_model     : LLM used as the RAGAS judge (default: settings.chat_model)
+    max_concurrency : Max judge requests in flight at once
     """
 
-    def __init__(self, pipeline, strategy: str = "unknown"):
+    def __init__(
+        self,
+        pipeline,
+        strategy: str = "unknown",
+        judge_model: str | None = None,
+        max_concurrency: int = 4,
+    ):
+        if max_concurrency < 1:
+            raise ValueError(f"max_concurrency must be >= 1 (got {max_concurrency})")
         self.pipeline = pipeline
         self.strategy = strategy
+        self.judge_model = judge_model or settings.chat_model
+        self.max_concurrency = max_concurrency
 
-    def _run_pipeline(self, samples: list[EvalSample]) -> list[EvalSample]:
-        """Run the RAG pipeline on every sample to fill contexts + answers."""
-        for sample in samples:
-            response = self.pipeline.query(sample.question)
-            sample.answer = response.answer
-            sample.contexts = [r.text for r in response.retrieved_chunks]
-        return samples
+    # ── metric construction (overridable in tests) ────────────
+
+    def _build_metrics(self, names: list[str]) -> dict[str, Any]:
+        try:
+            from ragas.embeddings import OpenAIEmbeddings
+            from ragas.llms import llm_factory
+            from ragas.metrics.collections import (
+                AnswerRelevancy,
+                ContextPrecision,
+                ContextRecall,
+                Faithfulness,
+            )
+        except ImportError as exc:  # keep the real cause visible
+            raise ImportError(
+                f"Could not import RAGAS ({exc}). Install the pinned versions: "
+                "pip install -r requirements.txt"
+            ) from exc
+
+        from src.openai_client import make_async_openai_client
+
+        client = make_async_openai_client()
+        llm = llm_factory(self.judge_model, client=client)
+        builders: dict[str, Callable[[], Any]] = {
+            "faithfulness": lambda: Faithfulness(llm=llm),
+            "answer_relevancy": lambda: AnswerRelevancy(
+                llm=llm, embeddings=OpenAIEmbeddings(client=client, model=settings.embedding_model)
+            ),
+            "context_precision": lambda: ContextPrecision(llm=llm),
+            "context_recall": lambda: ContextRecall(llm=llm),
+        }
+        return {name: builders[name]() for name in names}
+
+    # ── steps ─────────────────────────────────────────────────
+
+    def _run_pipeline(self, samples: list[EvalSample]) -> list[tuple[EvalSample, str | None]]:
+        """Answer every question. Returns (filled copy, error) per sample."""
+        out: list[tuple[EvalSample, str | None]] = []
+        for i, sample in enumerate(samples, 1):
+            filled = EvalSample(question=sample.question, ground_truth=sample.ground_truth)
+            try:
+                response = self.pipeline.query(sample.question)
+                filled.answer = response.answer
+                filled.contexts = [r.text for r in response.retrieved_chunks]
+                out.append((filled, None))
+            except Exception as exc:
+                logger.warning("Pipeline failed on sample %d (%r): %s", i, sample.question, exc)
+                out.append((filled, f"pipeline: {type(exc).__name__}: {exc}"))
+        return out
+
+    async def _score_all(
+        self,
+        metrics: Mapping[str, Any],
+        samples: list[EvalSample],
+    ) -> list[dict[str, float | str]]:
+        """Score every (sample, metric) pair; failures become NaN + error text."""
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+
+        async def score(sample: EvalSample, name: str, metric: Any) -> float | str:
+            if not sample.contexts and "retrieved_contexts" in METRIC_INPUTS[name]:
+                return "no contexts retrieved"
+            fields = {
+                "user_input": sample.question,
+                "response": sample.answer,
+                "retrieved_contexts": sample.contexts,
+                "reference": sample.ground_truth,
+            }
+            kwargs = {k: fields[k] for k in METRIC_INPUTS[name]}
+            async with semaphore:
+                try:
+                    result = await metric.ascore(**kwargs)
+                    return float(getattr(result, "value", result))
+                except Exception as exc:
+                    logger.warning("Metric %s failed for %r: %s", name, sample.question, exc)
+                    return f"{type(exc).__name__}: {exc}"
+
+        tasks = [
+            asyncio.gather(*(score(s, name, m) for name, m in metrics.items()))
+            for s in samples
+        ]
+        rows = await asyncio.gather(*tasks)
+        return [dict(zip(metrics, row)) for row in rows]
+
+    # ── public ────────────────────────────────────────────────
 
     def evaluate(
         self,
@@ -129,72 +282,107 @@ class RAGASEvaluator:
         metrics: list[str] | None = None,
     ) -> EvalReport:
         """
-        Run RAGAS evaluation on a list of EvalSample objects.
+        Run the pipeline on *samples* and score them with RAGAS.
 
         Parameters
         ----------
-        samples  : List of (question, ground_truth) pairs
-        metrics  : Which metrics to compute. Defaults to all 4 core metrics.
+        samples : (question, ground_truth) pairs; not modified
+        metrics : Metric names (default: all four core metrics)
 
-        Returns
-        -------
-        EvalReport with aggregate scores + per-sample breakdown
+        Raises
+        ------
+        ValueError : empty sample list or unknown metric name
         """
-        try:
-            from ragas import evaluate as ragas_evaluate
-            from ragas.metrics import (
-                faithfulness,
-                answer_relevancy,
-                context_precision,
-                context_recall,
-            )
-            from datasets import Dataset
-        except ImportError:
-            raise ImportError(
-                "Install evaluation dependencies: pip install ragas datasets"
-            )
+        if not samples:
+            raise ValueError("No evaluation samples given")
+        names = list(metrics) if metrics else list(DEFAULT_METRICS)
+        unknown = sorted(set(names) - set(METRIC_INPUTS))
+        if unknown:
+            raise ValueError(f"Unknown metric(s) {unknown}; choose from {list(METRIC_INPUTS)}")
 
-        # 1. Generate answers + retrieve context via our pipeline
+        metric_objs = self._build_metrics(names)
+
         logger.info("Running pipeline on %d evaluation samples …", len(samples))
-        samples = self._run_pipeline(samples)
+        answered = self._run_pipeline(samples)
 
-        # 2. Build HuggingFace Dataset (RAGAS expects this format)
-        data = {
-            "question":   [s.question for s in samples],
-            "answer":     [s.answer for s in samples],
-            "contexts":   [s.contexts for s in samples],
-            "ground_truth": [s.ground_truth for s in samples],
-        }
-        dataset = Dataset.from_dict(data)
+        ok = [s for s, err in answered if err is None]
+        logger.info("Scoring %d samples with RAGAS (%s) …", len(ok), ", ".join(names))
+        scored = _run_coroutine(lambda: self._score_all(metric_objs, ok)) if ok else []
+        scored_iter = iter(scored)
 
-        # 3. Select metrics
-        all_metrics = [faithfulness, answer_relevancy, context_precision, context_recall]
-        if metrics:
-            metric_map = {
-                "faithfulness": faithfulness,
-                "answer_relevancy": answer_relevancy,
-                "context_precision": context_precision,
-                "context_recall": context_recall,
+        per_sample: list[dict] = []
+        errors: list[str] = []
+        for sample, pipeline_err in answered:
+            row: dict[str, Any] = {
+                "question": sample.question,
+                "answer": sample.answer,
+                "contexts": json.dumps(sample.contexts, ensure_ascii=False),
+                "ground_truth": sample.ground_truth,
             }
-            selected = [metric_map[m] for m in metrics if m in metric_map]
-        else:
-            selected = all_metrics
+            row_errors: list[str] = []
+            if pipeline_err:
+                row_errors.append(pipeline_err)
+                row.update({name: float("nan") for name in names})
+            else:
+                for name, value in next(scored_iter).items():
+                    if isinstance(value, str):
+                        row[name] = float("nan")
+                        row_errors.append(f"{name}: {value}")
+                    else:
+                        row[name] = value
+            row["errors"] = "; ".join(row_errors)
+            errors.extend(f"{sample.question!r}: {e}" for e in row_errors)
+            per_sample.append(row)
 
-        # 4. Run RAGAS
-        logger.info("Running RAGAS evaluation …")
-        result = ragas_evaluate(dataset=dataset, metrics=selected)
-        result_df = result.to_pandas()
-
-        # 5. Aggregate scores
-        score_cols = [c for c in result_df.columns if c not in {"question", "answer", "contexts", "ground_truth"}]
-        agg_scores = {col: float(result_df[col].mean()) for col in score_cols}
-
+        scores = {name: _mean([row[name] for row in per_sample]) for name in names}
         return EvalReport(
             strategy=self.strategy,
-            scores=agg_scores,
-            per_sample=result_df.to_dict(orient="records"),
+            scores=scores,
+            per_sample=per_sample,
             num_samples=len(samples),
+            errors=errors,
         )
+
+
+# ── datasets ──────────────────────────────────────────────────────
+
+def load_eval_dataset(path: str | Path) -> list[EvalSample]:
+    """
+    Load evaluation samples from .json (a list), .jsonl or .csv.
+
+    Each record needs `question` and `ground_truth` (`reference` and
+    `answer` are accepted as aliases for `ground_truth`).
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Evaluation dataset not found: {path}")
+
+    suffix = path.suffix.lower()
+    if suffix == ".jsonl":
+        records = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    elif suffix == ".json":
+        records = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            raise ValueError(f"{path}: expected a JSON list of objects")
+    elif suffix == ".csv":
+        records = pd.read_csv(path).to_dict(orient="records")
+    else:
+        raise ValueError(f"Unsupported dataset format {suffix!r}; use .json, .jsonl or .csv")
+
+    samples: list[EvalSample] = []
+    for i, rec in enumerate(records, 1):
+        question = str(rec.get("question") or "").strip()
+        truth = str(rec.get("ground_truth") or rec.get("reference") or rec.get("answer") or "").strip()
+        if not question or not truth:
+            raise ValueError(f"{path}: record {i} needs non-empty 'question' and 'ground_truth'")
+        samples.append(EvalSample(question=question, ground_truth=truth))
+    if not samples:
+        raise ValueError(f"{path}: no samples found")
+    return samples
 
 
 # ── sample test datasets ──────────────────────────────────────────
