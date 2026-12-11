@@ -64,7 +64,7 @@ class OpenAIEmbedder:
     ):
         self.model = model or settings.embedding_model
         self.normalize = normalize
-        self._client = OpenAI(api_key=settings.openai_api_key)
+        self._client = OpenAI(api_key=settings.require_openai_key())
         self._cache: dict[str, list[float]] = {}
         self.total_tokens_used: int = 0
 

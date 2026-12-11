@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import pandas as pd
 from rich.console import Console
 from rich.table import Table
 
+from src.configs.settings import ConfigurationError
 from src.embeddings.openai_embedder import OpenAIEmbedder
 from src.evaluation.ragas_evaluator import RAGASEvaluator, EvalReport, make_sample_dataset
 from src.retrieval.ingestion import ingest_document
@@ -30,6 +32,13 @@ from src.retrieval.rag_pipeline import RAGPipeline
 from src.vectorstore.chroma_store import ChromaVectorStore
 
 logger = logging.getLogger(__name__)
+
+# Windows consoles/pipes default to cp1252, which cannot encode the emoji
+# and box-drawing characters in our output. Force UTF-8 so redirected
+# output (CI logs, `> out.txt`) never crashes with UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 console = Console()
 
 STRATEGIES = ["fixed_size", "recursive", "semantic"]
@@ -115,4 +124,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", default="benchmark_results.csv",  help="Output CSV path")
     args = parser.parse_args()
 
-    run_benchmark(args.doc, args.output)
+    try:
+        run_benchmark(args.doc, args.output)
+    except ConfigurationError as exc:
+        console.print(f"[red]Configuration error:[/red] {exc}")
+        sys.exit(2)

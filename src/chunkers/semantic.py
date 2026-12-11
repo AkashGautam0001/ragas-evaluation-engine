@@ -91,7 +91,7 @@ class SemanticChunker(BaseChunker):
         self.min_chunk_sentences = min_chunk_sentences
         self.embedding_model = embedding_model or settings.embedding_model
 
-        self._client = OpenAI(api_key=settings.openai_api_key)
+        self._client = OpenAI(api_key=settings.require_openai_key())
 
     # ── embedding helpers ─────────────────────────────────────
 

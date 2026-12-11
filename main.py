@@ -25,7 +25,14 @@ from rich.progress import track
 # ── make src importable from project root ─────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
-from src.configs.settings import settings
+# Windows consoles/pipes default to cp1252, which cannot encode the emoji
+# and box-drawing characters in our output. Force UTF-8 so redirected
+# output (CI logs, `> out.txt`) never crashes with UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+from src.configs.settings import ConfigurationError, settings
 from src.chunkers import FixedSizeChunker, RecursiveChunker, SemanticChunker
 from src.embeddings.openai_embedder import OpenAIEmbedder
 from src.retrieval.document_loader import DocumentLoader
@@ -116,10 +123,8 @@ def demo_all_strategies(doc_path: Path) -> None:
     # Semantic requires API — skip in offline mode
     try:
         strategies["semantic"] = SemanticChunker()
-        semantic_available = True
-    except Exception:
-        semantic_available = False
-        console.print("[yellow]⚠️  Semantic chunker requires OpenAI API key[/yellow]")
+    except ConfigurationError:
+        console.print("[yellow]⚠️  Semantic chunker skipped: OPENAI_API_KEY is not set[/yellow]")
 
     from rich.table import Table
     table = Table(title="Chunking Output Comparison")
@@ -177,7 +182,11 @@ if __name__ == "__main__":
         console.print(f"[red]Document not found: {doc_path}[/red]")
         sys.exit(1)
 
-    if args.strategy == "all":
-        demo_all_strategies(doc_path)
-    else:
-        demo_single_strategy(args.strategy, doc_path)
+    try:
+        if args.strategy == "all":
+            demo_all_strategies(doc_path)
+        else:
+            demo_single_strategy(args.strategy, doc_path)
+    except ConfigurationError as exc:
+        console.print(f"[red]Configuration error:[/red] {exc}")
+        sys.exit(2)

@@ -122,7 +122,7 @@ class RAGPipeline:
         self.model = model or settings.chat_model
         self.top_k = top_k or settings.top_k
         self.max_context_tokens = max_context_tokens
-        self._client = OpenAI(api_key=settings.openai_api_key)
+        self._client = OpenAI(api_key=settings.require_openai_key())
 
     # ── context assembly ──────────────────────────────────────
 
