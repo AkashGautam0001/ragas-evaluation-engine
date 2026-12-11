@@ -1,5 +1,4 @@
 """
-src/chunkers/_tokenizer.py
 ────────────────────────────────────────────────────────────────
 Shared token counting for all chunkers.
 

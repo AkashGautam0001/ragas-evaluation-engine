@@ -1,5 +1,4 @@
 """
-main.py
 ────────────────────────────────────────────────────────────────
 Complete demo: ingest → query → evaluate all 3 chunking strategies.
 

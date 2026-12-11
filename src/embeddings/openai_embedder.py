@@ -1,5 +1,4 @@
 """
-src/embeddings/openai_embedder.py
 ────────────────────────────────────────────────────────────────
 Production-grade OpenAI embedding client.
 

@@ -1,5 +1,4 @@
 """
-src/evaluation/benchmark.py
 ────────────────────────────────────────────────────────────────
 Benchmark all 3 chunking strategies on the same document + question set.
 

@@ -1,5 +1,5 @@
 """
-src/configs/settings.py — Central configuration (Pydantic v2).
+Central configuration (Pydantic v2).
 
 Values are read, in order of precedence, from:
   1. Real environment variables (e.g. OPENAI_API_KEY)

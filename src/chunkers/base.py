@@ -1,5 +1,4 @@
 """
-src/chunkers/base.py
 ────────────────────────────────────────────────────────────────
 Every chunker implements this ABC.  Callers only depend on the
 abstract interface — swap strategies without touching the rest

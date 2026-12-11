@@ -1,5 +1,4 @@
 """
-src/retrieval/rag_pipeline.py
 ────────────────────────────────────────────────────────────────
 The core RAG pipeline — ties together:
   Retriever  →  Context builder  →  LLM Generator

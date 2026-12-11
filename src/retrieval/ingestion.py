@@ -1,5 +1,4 @@
 """
-src/retrieval/ingestion.py
 ────────────────────────────────────────────────────────────────
 Ingestion orchestrator: load → chunk → embed → store.
 

@@ -1,5 +1,4 @@
 """
-src/retrieval/document_loader.py
 ────────────────────────────────────────────────────────────────
 Load raw text from PDF, TXT, Markdown, or DOCX files.
 

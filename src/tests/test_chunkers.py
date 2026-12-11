@@ -1,5 +1,4 @@
 """
-tests/test_chunkers.py
 ────────────────────────────────────────────────────────────────
 Unit tests for all 3 chunking strategies.
 

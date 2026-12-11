@@ -1,5 +1,4 @@
 """
-src/evaluation/ragas_evaluator.py
 ────────────────────────────────────────────────────────────────
 RAGAS evaluation harness.
 

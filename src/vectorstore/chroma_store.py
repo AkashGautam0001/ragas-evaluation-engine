@@ -1,5 +1,4 @@
 """
-src/vectorstore/chroma_store.py
 ────────────────────────────────────────────────────────────────
 Production-grade ChromaDB wrapper.
 
