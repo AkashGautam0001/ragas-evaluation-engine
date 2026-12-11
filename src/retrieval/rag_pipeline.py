@@ -36,7 +36,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from src.embeddings.openai_embedder import OpenAIEmbedder
 from src.vectorstore.chroma_store import ChromaVectorStore, SearchResult
-from configs.settings import settings
+from src.configs.settings import settings
 
 logger = logging.getLogger(__name__)
 

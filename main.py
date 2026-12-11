@@ -25,7 +25,7 @@ from rich.progress import track
 # ── make src importable from project root ─────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
-from configs.settings import settings
+from src.configs.settings import settings
 from src.chunkers import FixedSizeChunker, RecursiveChunker, SemanticChunker
 from src.embeddings.openai_embedder import OpenAIEmbedder
 from src.retrieval.document_loader import DocumentLoader

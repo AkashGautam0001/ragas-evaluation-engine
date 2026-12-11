@@ -28,7 +28,7 @@ from chromadb.config import Settings as ChromaSettings
 
 from src.chunkers.base import Chunk
 from src.embeddings.openai_embedder import OpenAIEmbedder
-from configs.settings import settings
+from src.configs.settings import settings
 
 logger = logging.getLogger(__name__)
 

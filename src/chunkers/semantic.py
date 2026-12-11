@@ -38,7 +38,7 @@ from openai import OpenAI
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from src.chunkers.base import BaseChunker, Chunk
-from configs.settings import settings
+from src.configs.settings import settings
 
 # ── helpers ───────────────────────────────────────────────────────
 

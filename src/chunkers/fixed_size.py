@@ -19,7 +19,7 @@ Tradeoffs:
 
 from __future__ import annotations
 from src.chunkers.base import BaseChunker, Chunk
-from configs.settings import settings
+from src.configs.settings import settings
 
 
 def _make_encoder(model: str):

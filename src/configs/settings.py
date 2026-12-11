@@ -1,5 +1,5 @@
 """
-configs/settings.py — Central config (Pydantic v2 compatible)
+src/configs/settings.py — Central config (Pydantic v2 compatible)
 """
 from __future__ import annotations
 import os

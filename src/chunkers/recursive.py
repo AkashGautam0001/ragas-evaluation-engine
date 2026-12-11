@@ -18,7 +18,7 @@ When to use:
 
 from __future__ import annotations
 from src.chunkers.base import BaseChunker, Chunk
-from configs.settings import settings
+from src.configs.settings import settings
 
 _DEFAULT_SEPARATORS = ["\n\n", "\n", ". ", "! ", "? ", "; ", ", ", " ", ""]
 

@@ -33,7 +33,7 @@ from tenacity import (
     before_sleep_log,
 )
 
-from configs.settings import settings
+from src.configs.settings import settings
 
 logger = logging.getLogger(__name__)
 
